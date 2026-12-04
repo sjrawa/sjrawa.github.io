@@ -10,7 +10,7 @@ const LOCK_TYPES = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
   json: 'application/json; charset=utf-8', webmanifest: 'application/manifest+json', png: 'image/png',
   svg: 'image/svg+xml', md: 'text/markdown; charset=utf-8', txt: 'text/plain; charset=utf-8',
-  m4a: 'audio/mp4', wav: 'audio/wav',
+  m4a: 'audio/mp4', wav: 'audio/wav', gif: 'image/gif', mp4: 'video/mp4', webm: 'video/webm',
 };
 const lockNetwork = self.fetch.bind(self);
 class LockError extends Error {}
@@ -70,9 +70,22 @@ async function lockOpen(request, relative) {
     const body = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     const extension = (/\.([a-z0-9]+)$/i.exec(relative) || [])[1];
     const type = LOCK_TYPES[String(extension).toLowerCase()] || (relative.startsWith('api/') ? 'application/json; charset=utf-8' : 'application/octet-stream');
-    return new Response(request.method === 'HEAD' ? null : body, {status: 200, headers: {
+    const headers = {
       'Content-Type': type, 'Content-Length': String(body.byteLength), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
-    }});
+    };
+    if (/^(?:audio|video)\//.test(type)) {
+      headers['Accept-Ranges'] = 'bytes';
+      const range = request.method === 'GET' && request.headers.get('range');
+      if (range) {
+        const bounds = parseRange(range, body.byteLength);
+        if (!bounds) return new Response(null, {status:416, headers:{'Content-Range':`bytes */${body.byteLength}`}});
+        const [left,right] = bounds;
+        headers['Content-Length'] = String(right-left+1);
+        headers['Content-Range'] = `bytes ${left}-${right}/${body.byteLength}`;
+        return new Response(body.slice(left,right+1),{status:206,headers});
+      }
+    }
+    return new Response(request.method === 'HEAD' ? null : body,{status:200,headers});
   }
   throw new LockError('key');
 }
@@ -155,12 +168,11 @@ function parseRange(value, size) {
 }
 
 async function fromCache(request, path) {
-  const cache = await caches.open(CACHE);
-  const saved = await cache.match(new URL(META, self.location.origin));
+  const saved = await caches.match(new URL(META, self.location.origin), {cacheName: CACHE});
   if (!saved) return null;
   const entry = (await saved.json()).assets?.[path];
   if (!entry) return null;
-  const cached = await cache.match(entry.key);
+  const cached = await caches.match(entry.key, {cacheName: CACHE});
   if (!cached) return null;
   if (request.method === 'HEAD') return new Response(null, {headers:cached.headers});
   const range = request.headers.get('range');
