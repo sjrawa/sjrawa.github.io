@@ -126,6 +126,10 @@ self.addEventListener('fetch', event => {
     if (!navigate) return self.fetch(request).catch(() => new Response(null, {status: 503}));
     // Pages: the lock page until this device has the current key; then the same order as the original worker.
     if (!(await lockKey())) return lockPage();
+    // 2026-12-10: the page is network-first like the site code in the original worker (fromNetwork), so page and
+    // scripts come from the same release; offline or on a timeout the decrypted offline copy is used as before.
+    const fresh = await fromNetwork(request);
+    if (fresh) return fresh;
     try { const cached = await fromCache(request, canonicalPath(url.pathname)); if (cached) return cached; } catch { /* go online */ }
     try { return await self.fetch(request); }
     catch (error) { return error instanceof LockError ? lockPage() : offlineResponse(request); }
@@ -167,10 +171,32 @@ function parseRange(value, size) {
   return Number.isSafeInteger(left) && Number.isSafeInteger(right) && left <= right ? [left, right] : null;
 }
 
-async function fromCache(request, path) {
+async function indexEntry(path) {
   const saved = await caches.match(new URL(META, self.location.origin), {cacheName: CACHE});
   if (!saved) return null;
-  const entry = (await saved.json()).assets?.[path];
+  return (await saved.json()).assets?.[path] || null;
+}
+
+// 2026-12-10 (Claude Code): site code (kind 'shell': index.html and the dist/ files) is network-first while the server
+// answers within NETWORK_TIMEOUT. Cache-first served the previous release on the first load after an update (the new
+// copy arrived only via abi-offline.js autoTick after the page had loaded: «未找到该教学模块» for the WTR course). Offline,
+// on a timeout or on a non-2xx answer the verified offline copy is used as before; the offline copy itself is still
+// updated only by abi-offline.js with SHA checks. Range requests (audio/video) keep using the cached bytes.
+const NETWORK_TIMEOUT = 4000;
+async function fromNetwork(request) {
+  if (self.navigator && self.navigator.onLine === false) return null;
+  let timer;
+  try {
+    const response = await Promise.race([
+      fetch(request),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), NETWORK_TIMEOUT); }),
+    ]);
+    return response && response.ok ? response : null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
+async function fromCache(request, path, known) {
+  const entry = known || await indexEntry(path);
   if (!entry) return null;
   const cached = await caches.match(entry.key, {cacheName: CACHE});
   if (!cached) return null;
@@ -206,8 +232,14 @@ self.addEventListener('fetch', event => {
   const offlineApi = path === '/api/offline/reader' || /^\/api\/offline\/blob\/[a-f0-9]{64}$/.test(path);
   if (path.startsWith('/__sjrawa_offline__/') || path.startsWith('/api/') && !offlineApi) return;
   event.respondWith((async () => {
+    let entry = null;
+    try { entry = await indexEntry(path); } catch { /* An unreadable cache must not prevent a normal online visit. */ }
+    if (entry?.kind === 'shell' && !request.headers.has('range')) {
+      const fresh = await fromNetwork(request);
+      if (fresh) return fresh;
+    }
     try {
-      const cached = await fromCache(request, path);
+      const cached = await fromCache(request, path, entry);
       if (cached) return cached;
     } catch { /* An unreadable cache must not prevent a normal online visit. */ }
     try { return await fetch(request); }
