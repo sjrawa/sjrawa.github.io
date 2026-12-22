@@ -6,6 +6,8 @@
 // follows below and reuses its helpers (canonicalPath, fromCache, offlineResponse, CACHE).
 const LOCK = {"keyId":"5bceab2b96b21068","plain":["/README.md","/abi-sw.js","/api/offline/manifest","/icons/abi-192.png","/icons/abi-512.png","/manifest.webmanifest"]};
 const LOCK_PLAIN = new Set(LOCK.plain);
+// Same policy as pagePolicy in preview.cjs: only the site's own scripts run, and the page talks only to this address.
+const PAGE_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self'; frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 const LOCK_TYPES = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
   json: 'application/json; charset=utf-8', webmanifest: 'application/manifest+json', png: 'image/png',
@@ -73,6 +75,7 @@ async function lockOpen(request, relative) {
     const headers = {
       'Content-Type': type, 'Content-Length': String(body.byteLength), 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
     };
+    if (relative === 'index.html') headers['Content-Security-Policy'] = PAGE_POLICY;
     if (/^(?:audio|video)\//.test(type)) {
       headers['Accept-Ranges'] = 'bytes';
       const range = request.method === 'GET' && request.headers.get('range');
